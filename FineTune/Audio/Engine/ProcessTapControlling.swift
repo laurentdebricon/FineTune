@@ -82,8 +82,6 @@ extension ProcessTapControlling {
         // Default no-op for mocks that don't override
     }
 
-    func setStereoBalance(_ balance: Float) {}
-
     func hasOutputSampleRateMismatch() -> Bool { false }
 
     func prepareForOutputFormatChange() {}

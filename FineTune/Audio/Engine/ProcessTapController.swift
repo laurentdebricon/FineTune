@@ -1517,9 +1517,7 @@ final class ProcessTapController: ProcessTapControlling {
             }
             _outputGateRawPhase = 0
             _outputGateProgress = 0
-            _outputGateSilentSamples = 0
             _outputGateRampSamples = Float(deviceSampleRate) * 0.040
-            _outputGateSilenceHoldSamples = Int32(deviceSampleRate * 0.200)
             // AU instances are format-bound; rebuild both immutable chains at the
             // aggregate's new output rate before the replacement callback runs.
             if !currentAUEntries.isEmpty { replaceAUChain(currentAUEntries, deviceChain: false) }
@@ -1802,6 +1800,8 @@ final class ProcessTapController: ProcessTapControlling {
         rampCoefficient: Float,
         preferredStereoLeft: Int,
         preferredStereoRight: Int,
+        balanceLeftGain: Float = 1.0,
+        balanceRightGain: Float = 1.0,
         currentVol: inout Float,
         eqProc: EQProcessor?,
         autoEQProc: AutoEQProcessor?,
@@ -1813,6 +1813,7 @@ final class ProcessTapController: ProcessTapControlling {
             targetVol: targetVol, crossfadeMultiplier: crossfadeMultiplier,
             outputGateMultiplier: outputGateMultiplier, rampCoefficient: rampCoefficient,
             preferredStereoLeft: preferredStereoLeft, preferredStereoRight: preferredStereoRight,
+            balanceLeftGain: balanceLeftGain, balanceRightGain: balanceRightGain,
             currentVol: &currentVol, eqProc: eqProc, autoEQProc: autoEQProc,
             appAUChain: nil, deviceAUChain: nil,
             loudnessEqualizerProc: loudnessEqualizerProc,

@@ -37,8 +37,8 @@ struct NativeGlassBackground: NSViewRepresentable {
             glassView.cornerRadius = cornerRadius
             glassView.style = style == .regular ? .regular : .clear
 
-            if #available(macOS 27.0, *) {
-                glassView.effectIsInteractive = interactive
+            if #available(macOS 27.0, *), glassView.responds(to: Selector(("setEffectIsInteractive:"))) {
+                glassView.setValue(interactive, forKey: "effectIsInteractive")
             }
             return
         }

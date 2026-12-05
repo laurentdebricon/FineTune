@@ -67,8 +67,9 @@ enum MenuBarPanelPositioner {
             object: nil,
             queue: .main
         ) { notification in
+            nonisolated(unsafe) let object = notification.object
             MainActor.assumeIsolated {
-                guard let window = notification.object as? NSWindow,
+                guard let window = object as? NSWindow,
                       isPopupWindow(window)
                 else { return }
                 requestPositioning()
@@ -80,8 +81,9 @@ enum MenuBarPanelPositioner {
             object: nil,
             queue: .main
         ) { notification in
+            nonisolated(unsafe) let object = notification.object
             MainActor.assumeIsolated {
-                guard let window = notification.object as? NSWindow,
+                guard let window = object as? NSWindow,
                       isPopupWindow(window)
                 else { return }
                 // Content-size changes (EQ expansion, popup-size setting) also
