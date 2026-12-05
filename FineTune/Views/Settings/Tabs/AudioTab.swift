@@ -47,9 +47,11 @@ struct AudioTab: View {
         .onChange(of: settings.appSettings.loudnessEqualizationEnabled) { _, newValue in
             audioEngine.setLoudnessEqualizationEnabled(newValue)
         }
-<<<<<<< HEAD
         .onChange(of: settings.appSettings.callPassthroughEnabled) { _, _ in
             audioEngine.reconcileCallPassthrough()
+        }
+        .onChange(of: settings.appSettings.keepVolumeDuringCalls) { _, newValue in
+            audioEngine.setCallDuckingProtectionEnabled(newValue)
         }
     }
 
@@ -79,10 +81,6 @@ struct AudioTab: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-=======
-        .onChange(of: settings.appSettings.keepVolumeDuringCalls) { _, newValue in
-            audioEngine.setCallDuckingProtectionEnabled(newValue)
->>>>>>> pr-482
         }
     }
 
@@ -112,17 +110,20 @@ struct AudioTab: View {
             }
             SettingsRowDivider()
             SettingsRow(
-<<<<<<< HEAD
                 "Skip Apps on Calls",
                 description: "Leave apps untouched while they use the microphone — fixes quiet call audio and echo"
             ) {
                 Toggle("", isOn: $settings.appSettings.callPassthroughEnabled)
-=======
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+            }
+            SettingsRowDivider()
+            SettingsRow(
                 "Keep Volume During Calls",
                 description: "Stop FaceTime and other calls from turning apps down"
             ) {
                 Toggle("", isOn: $settings.appSettings.keepVolumeDuringCalls)
->>>>>>> pr-482
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .labelsHidden()
