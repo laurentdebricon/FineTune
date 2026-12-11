@@ -22,6 +22,10 @@ struct DeviceRow: View {
     let isDefault: Bool
     let volume: Float
     let isMuted: Bool
+    /// When true (e.g. AirPlay coordinator muted while another grouped Sonos room is still audible),
+    /// keeps the speaker icon in its active neutral style instead of red muted.
+    let suppressMutedAppearance: Bool
+    let mutedAppearanceFallbackLevel: Double
     /// The device's volume backend. Determines which slider ↔ value mapping to use.
     let volumeBackend: VolumeControlTier
     let onSetDefault: () -> Void
@@ -85,7 +89,9 @@ struct DeviceRow: View {
     /// Uses percentage threshold (not exact sliderValue == 0) because SwiftUI Slider
     /// and volume clamping can leave sliderValue at tiny non-zero values (e.g. 0.003)
     /// that display as "0%" but fail exact Double equality.
-    private var showMutedIcon: Bool { isMuted || displayedPercentage == 0 }
+    private var showMutedIcon: Bool {
+        !suppressMutedAppearance && (isMuted || displayedPercentage == 0)
+    }
 
     /// Default slider position to restore when unmuting from 0 (50%)
     private let defaultUnmuteVolume: Double = 0.5
@@ -103,6 +109,8 @@ struct DeviceRow: View {
         isDefault: Bool,
         volume: Float,
         isMuted: Bool,
+        suppressMutedAppearance: Bool = false,
+        mutedAppearanceFallbackLevel: Double = 0.5,
         volumeBackend: VolumeControlTier = .hardware,
         onSetDefault: @escaping () -> Void,
         onVolumeChange: @escaping (Float) -> Void,
@@ -147,6 +155,8 @@ struct DeviceRow: View {
         self.isDefault = isDefault
         self.volume = volume
         self.isMuted = isMuted
+        self.suppressMutedAppearance = suppressMutedAppearance
+        self.mutedAppearanceFallbackLevel = mutedAppearanceFallbackLevel
         self.volumeBackend = volumeBackend
         self.onSetDefault = onSetDefault
         self.onVolumeChange = onVolumeChange
@@ -332,7 +342,10 @@ struct DeviceRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             // Mute button
-            MuteButton(isMuted: showMutedIcon, levelFraction: sliderValue) {
+            let iconLevel = (suppressMutedAppearance && displayedPercentage == 0)
+                ? mutedAppearanceFallbackLevel
+                : sliderValue
+            MuteButton(isMuted: showMutedIcon, levelFraction: iconLevel) {
                 if showMutedIcon {
                     // Unmute: restore to default if displayed as 0%
                     if displayedPercentage == 0 {

@@ -322,4 +322,35 @@ struct SonosMonitorTests {
         let confirmedSalon = try! #require(monitor.rooms.first(where: { $0.id == salon.id }))
         #expect(monitor.isInPrimaryGroup(confirmedSalon) == false)
     }
+
+    @Test("hasAudibleGroupedRoom stays true while Salón is audible and Jacuzzi is muted, turns false after mutePrimaryGroup")
+    func audibleGroupedRoomTracksRemainingSpeakers() async {
+        let grouped = SonosTopologyParser.parseZoneGroupState(Self.sampleHouseholdXML)
+        let mock = MockSonosTransport()
+        await mock.configure(
+            topology: grouped,
+            hosts: ["192.168.1.17", "192.168.1.14"],
+            volumes: ["192.168.1.17": 25, "192.168.1.14": 46],
+            mutes: ["192.168.1.17": true, "192.168.1.14": false],
+            transportStates: ["192.168.1.17": .playing]
+        )
+
+        let monitor = SonosMonitor(transport: mock)
+        monitor.registerSeedHost("192.168.1.17")
+        await monitor.refreshNow()
+
+        #expect(monitor.hasAudibleGroupedRoom == true)
+        #expect(abs(monitor.audibleGroupVolumeFraction - 0.46) < 0.001)
+
+        monitor.mutePrimaryGroup()
+        #expect(monitor.hasAudibleGroupedRoom == false)
+        #expect(monitor.audibleGroupVolumeFraction == 0)
+
+        try? await Task.sleep(for: .milliseconds(100))
+        let muteCalls = await mock.setMuteCalls
+        // Only Salón needed to be muted (Jacuzzi was already muted)
+        #expect(muteCalls.count == 1)
+        #expect(muteCalls.first?.host == "192.168.1.14")
+        #expect(muteCalls.first?.muted == true)
+    }
 }

@@ -681,11 +681,16 @@ struct MenuBarPopupView: View {
                             ?? audioEngine.autoEQProfileManager.catalogEntry(for: sel.profileID)?.name
                     }()
 
+                    let isAirPlayWithAudibleSonosGroup =
+                        device.id.readTransportType() == .airPlay && audioEngine.sonosMonitor.hasAudibleGroupedRoom
+
                     DeviceRow(
                         device: device,
                         isDefault: device.id == deviceVolumeMonitor.defaultDeviceID,
                         volume: deviceVolumeMonitor.volumes[device.id] ?? 1.0,
                         isMuted: deviceVolumeMonitor.muteStates[device.id] ?? false,
+                        suppressMutedAppearance: isAirPlayWithAudibleSonosGroup,
+                        mutedAppearanceFallbackLevel: audioEngine.sonosMonitor.audibleGroupVolumeFraction,
                         volumeBackend: audioEngine.outputVolumeBackend(for: device.id),
                         onSetDefault: {
                             audioEngine.setDefaultOutputDevice(device.id)
@@ -695,7 +700,12 @@ struct MenuBarPopupView: View {
                         },
                         onMuteToggle: {
                             let currentMute = deviceVolumeMonitor.muteStates[device.id] ?? false
-                            deviceVolumeMonitor.setMute(for: device.id, to: !currentMute)
+                            let currentVolume = deviceVolumeMonitor.volumes[device.id] ?? 1.0
+                            if isAirPlayWithAudibleSonosGroup && (currentMute || currentVolume <= 0.001) {
+                                audioEngine.sonosMonitor.mutePrimaryGroup()
+                            } else {
+                                deviceVolumeMonitor.setMute(for: device.id, to: !currentMute)
+                            }
                         },
                         supportsBalance: deviceVolumeMonitor.supportsBalance(for: device.id),
                         balance: deviceVolumeMonitor.balances[device.id] ?? StereoBalance.center,

@@ -32,6 +32,35 @@ final class SonosMonitor {
         primaryGroup?.isPlaying ?? false
     }
 
+    /// True when the active multi-room Sonos group still has at least one audible
+    /// (unmuted, volume > 0) room — e.g. Salón playing while the AirPlay coordinator
+    /// Jacuzzi is muted locally.
+    var hasAudibleGroupedRoom: Bool {
+        guard let group = primaryGroup, group.memberNames.count > 1 else { return false }
+        return rooms.contains { room in
+            room.groupID == group.id && !room.isMuted && room.volume > 0
+        }
+    }
+
+    /// Highest audible room volume fraction (0...1) in `primaryGroup`, used for the
+    /// AirPlay speaker wave icon when the coordinator itself is muted locally.
+    var audibleGroupVolumeFraction: Double {
+        guard let group = primaryGroup else { return 0 }
+        let maxVol = rooms
+            .filter { $0.groupID == group.id && !$0.isMuted && $0.volume > 0 }
+            .map(\.volume)
+            .max() ?? 0
+        return Double(maxVol) / 100.0
+    }
+
+    /// Mutes every unmuted room in the active primary Sonos group.
+    func mutePrimaryGroup() {
+        guard let group = primaryGroup else { return }
+        for room in rooms where room.groupID == group.id && !room.isMuted {
+            setMute(for: room.id, to: true)
+        }
+    }
+
     /// Whether a room currently belongs to the active primary Sonos group.
     func isInPrimaryGroup(_ room: SonosRoom) -> Bool {
         guard let primary = primaryGroup else { return false }
