@@ -13,6 +13,8 @@ private actor MockSonosTransport: SonosTransporting {
     var setMuteCalls: [(host: String, muted: Bool)] = []
     var playCalls: [String] = []
     var pauseCalls: [String] = []
+    var joinGroupCalls: [(host: String, coordinatorUUID: String)] = []
+    var leaveGroupCalls: [String] = []
 
     func configure(
         topology: SonosTopology,
@@ -66,6 +68,14 @@ private actor MockSonosTransport: SonosTransporting {
     func pause(host: String, port: Int) async throws {
         pauseCalls.append(host)
         transportStateByHost[host] = .paused
+    }
+
+    func joinGroup(host: String, port: Int, coordinatorUUID: String) async throws {
+        joinGroupCalls.append((host, coordinatorUUID))
+    }
+
+    func leaveGroup(host: String, port: Int) async throws {
+        leaveGroupCalls.append(host)
     }
 }
 
@@ -199,5 +209,117 @@ struct SonosMonitorTests {
         #expect(muteCalls.first?.host == "192.168.1.17")
         #expect(muteCalls.first?.muted == true)
         #expect(pauseCalls == ["192.168.1.17"])
+    }
+
+    private static let ungroupedHouseholdXML = """
+    <ZoneGroupState>
+      <ZoneGroups>
+        <ZoneGroup Coordinator="RINCON_347E5C04FDEB01400" ID="RINCON_347E5C04FDEB01400:2542682467">
+          <ZoneGroupMember UUID="RINCON_347E5C04FDEB01400" Location="http://192.168.1.17:1400/xml/device_description.xml" ZoneName="Jacuzzi" AirPlayEnabled="1"/>
+        </ZoneGroup>
+        <ZoneGroup Coordinator="RINCON_7828CA58E8B101400" ID="RINCON_7828CA58E8B101400:2542682468">
+          <ZoneGroupMember UUID="RINCON_7828CA58E8B101400" Location="http://192.168.1.14:1400/xml/device_description.xml" ZoneName="Salón" AirPlayEnabled="0"/>
+        </ZoneGroup>
+      </ZoneGroups>
+    </ZoneGroupState>
+    """
+
+    @Test("Clicking an ungrouped room joins the active AirPlay coordinator group")
+    func joiningUngroupedRoomCallsSetAVTransportURI() async {
+        let ungrouped = SonosTopologyParser.parseZoneGroupState(Self.ungroupedHouseholdXML)
+        let grouped = SonosTopologyParser.parseZoneGroupState(Self.sampleHouseholdXML)
+        let mock = MockSonosTransport()
+        await mock.configure(
+            topology: ungrouped,
+            hosts: ["192.168.1.17", "192.168.1.14"],
+            volumes: ["192.168.1.17": 36, "192.168.1.14": 46],
+            mutes: ["192.168.1.17": false, "192.168.1.14": false],
+            // Even when Salón is playing TV optical, AirPlay-capable Jacuzzi stays primaryGroup
+            transportStates: ["192.168.1.17": .playing, "192.168.1.14": .playing]
+        )
+
+        let monitor = SonosMonitor(transport: mock)
+        monitor.registerSeedHost("192.168.1.17")
+        await monitor.refreshNow()
+
+        let jacuzzi = try! #require(monitor.rooms.first(where: { $0.name == "Jacuzzi" }))
+        let salon = try! #require(monitor.rooms.first(where: { $0.name == "Salón" }))
+
+        #expect(monitor.primaryGroup?.coordinatorUUID == jacuzzi.id)
+        #expect(monitor.isInPrimaryGroup(jacuzzi) == true)
+        #expect(monitor.isInPrimaryGroup(salon) == false)
+        #expect(monitor.canToggleGroup(for: salon.id) == true)
+        #expect(monitor.canToggleGroup(for: jacuzzi.id) == false)
+        #expect(monitor.groupActionHelp(for: salon) == "Group Salón with Jacuzzi")
+
+        // Switch mock topology to grouped so post-join refresh confirms grouping
+        await mock.configure(
+            topology: grouped,
+            hosts: ["192.168.1.17", "192.168.1.14"],
+            volumes: ["192.168.1.17": 36, "192.168.1.14": 46],
+            mutes: ["192.168.1.17": false, "192.168.1.14": false],
+            transportStates: ["192.168.1.17": .playing]
+        )
+
+        monitor.toggleGroupMembership(for: salon.id)
+
+        // Immediate optimistic update before network round-trip
+        let optimisticSalon = try! #require(monitor.rooms.first(where: { $0.id == salon.id }))
+        #expect(monitor.isInPrimaryGroup(optimisticSalon) == true)
+        #expect(monitor.airPlayDisplayName(forDeviceName: "Jacuzzi") == "Sonos (Jacuzzi + Salón)")
+
+        try? await Task.sleep(for: .milliseconds(550))
+
+        let joins = await mock.joinGroupCalls
+        #expect(joins.count == 1)
+        #expect(joins.first?.host == "192.168.1.14")
+        #expect(joins.first?.coordinatorUUID == jacuzzi.id)
+        let confirmedSalon = try! #require(monitor.rooms.first(where: { $0.id == salon.id }))
+        #expect(monitor.isInPrimaryGroup(confirmedSalon) == true)
+    }
+
+    @Test("Clicking a grouped room ungroups it via BecomeCoordinatorOfStandaloneGroup")
+    func leavingGroupedRoomCallsBecomeCoordinator() async {
+        let grouped = SonosTopologyParser.parseZoneGroupState(Self.sampleHouseholdXML)
+        let ungrouped = SonosTopologyParser.parseZoneGroupState(Self.ungroupedHouseholdXML)
+        let mock = MockSonosTransport()
+        await mock.configure(
+            topology: grouped,
+            hosts: ["192.168.1.17", "192.168.1.14"],
+            volumes: ["192.168.1.17": 36, "192.168.1.14": 46],
+            mutes: ["192.168.1.17": false, "192.168.1.14": false],
+            transportStates: ["192.168.1.17": .playing]
+        )
+
+        let monitor = SonosMonitor(transport: mock)
+        monitor.registerSeedHost("192.168.1.17")
+        await monitor.refreshNow()
+
+        let salon = try! #require(monitor.rooms.first(where: { $0.name == "Salón" }))
+        #expect(monitor.isInPrimaryGroup(salon) == true)
+        #expect(monitor.canToggleGroup(for: salon.id) == true)
+        #expect(monitor.groupActionHelp(for: salon) == "Ungroup Salón")
+
+        await mock.configure(
+            topology: ungrouped,
+            hosts: ["192.168.1.17", "192.168.1.14"],
+            volumes: ["192.168.1.17": 36, "192.168.1.14": 46],
+            mutes: ["192.168.1.17": false, "192.168.1.14": false],
+            transportStates: ["192.168.1.17": .playing, "192.168.1.14": .stopped]
+        )
+
+        monitor.toggleGroupMembership(for: salon.id)
+
+        // Immediate optimistic update
+        let optimisticSalon = try! #require(monitor.rooms.first(where: { $0.id == salon.id }))
+        #expect(monitor.isInPrimaryGroup(optimisticSalon) == false)
+        #expect(monitor.airPlayDisplayName(forDeviceName: "Jacuzzi") == "Sonos (Jacuzzi)")
+
+        try? await Task.sleep(for: .milliseconds(550))
+
+        let leaves = await mock.leaveGroupCalls
+        #expect(leaves == ["192.168.1.14"])
+        let confirmedSalon = try! #require(monitor.rooms.first(where: { $0.id == salon.id }))
+        #expect(monitor.isInPrimaryGroup(confirmedSalon) == false)
     }
 }

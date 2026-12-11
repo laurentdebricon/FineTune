@@ -587,11 +587,14 @@ struct MenuBarPopupView: View {
             .padding(.bottom, DesignTokens.Spacing.xs)
 
             ForEach(audioEngine.sonosMonitor.rooms) { room in
-                let isGroupPlaying = audioEngine.sonosMonitor.groups
-                    .first(where: { $0.id == room.groupID })?.isPlaying ?? false
                 SonosRoomRow(
                     room: room,
-                    isGroupPlaying: isGroupPlaying,
+                    isInPrimaryGroup: audioEngine.sonosMonitor.isInPrimaryGroup(room),
+                    canToggleGroup: audioEngine.sonosMonitor.canToggleGroup(for: room.id),
+                    groupHelpText: audioEngine.sonosMonitor.groupActionHelp(for: room),
+                    onToggleGroup: {
+                        audioEngine.sonosMonitor.toggleGroupMembership(for: room.id)
+                    },
                     onVolumeChange: { newVolume in
                         audioEngine.sonosMonitor.setVolume(for: room.id, to: newVolume)
                     },

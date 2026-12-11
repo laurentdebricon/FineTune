@@ -1,11 +1,14 @@
 // FineTune/Views/Rows/SonosRoomRow.swift
 import SwiftUI
 
-/// A row displaying a discovered Sonos room with native FineTune mute, volume slider,
-/// and editable percentage controls.
+/// A row displaying a discovered Sonos room with 1-click group join/leave,
+/// native FineTune mute, volume slider, and editable percentage controls.
 struct SonosRoomRow: View {
     let room: SonosRoom
-    let isGroupPlaying: Bool
+    let isInPrimaryGroup: Bool
+    let canToggleGroup: Bool
+    let groupHelpText: String
+    let onToggleGroup: () -> Void
     let onVolumeChange: (Int) -> Void
     let onMuteToggle: (Bool) -> Void
 
@@ -21,12 +24,18 @@ struct SonosRoomRow: View {
 
     init(
         room: SonosRoom,
-        isGroupPlaying: Bool,
+        isInPrimaryGroup: Bool,
+        canToggleGroup: Bool = false,
+        groupHelpText: String? = nil,
+        onToggleGroup: @escaping () -> Void = {},
         onVolumeChange: @escaping (Int) -> Void,
         onMuteToggle: @escaping (Bool) -> Void
     ) {
         self.room = room
-        self.isGroupPlaying = isGroupPlaying
+        self.isInPrimaryGroup = isInPrimaryGroup
+        self.canToggleGroup = canToggleGroup
+        self.groupHelpText = groupHelpText ?? room.name
+        self.onToggleGroup = onToggleGroup
         self.onVolumeChange = onVolumeChange
         self.onMuteToggle = onMuteToggle
         self._sliderValue = State(initialValue: Double(room.volume) / 100.0)
@@ -34,17 +43,30 @@ struct SonosRoomRow: View {
 
     var body: some View {
         HStack(spacing: DesignTokens.Spacing.sm) {
-            DeviceBadge(
-                icon: nil,
-                isSelected: isGroupPlaying && !showMutedIcon,
-                fallbackSymbol: room.airPlayEnabled ? "hifispeaker.fill" : "hifispeaker.2.fill"
-            )
+            Button {
+                if canToggleGroup {
+                    onToggleGroup()
+                }
+            } label: {
+                HStack(spacing: DesignTokens.Spacing.sm) {
+                    DeviceBadge(
+                        icon: nil,
+                        isSelected: isInPrimaryGroup && !showMutedIcon,
+                        fallbackSymbol: room.airPlayEnabled ? "hifispeaker.fill" : "hifispeaker.2.fill"
+                    )
 
-            Text(room.name)
-                .font(DesignTokens.Typography.rowName)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .help(room.name)
+                    Text(room.name)
+                        .font(DesignTokens.Typography.rowName)
+                        .foregroundStyle(isInPrimaryGroup ? DesignTokens.Colors.textPrimary : DesignTokens.Colors.textSecondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canToggleGroup)
+            .help(groupHelpText)
+            .accessibilityLabel(groupHelpText)
 
             MuteButton(isMuted: showMutedIcon, levelFraction: sliderValue) {
                 if showMutedIcon {

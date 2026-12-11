@@ -15,18 +15,54 @@ final class SonosMonitor {
     private(set) var rooms: [SonosRoom] = []
     private(set) var groups: [SonosGroup] = []
 
-    /// Primary playback group for the section header Play/Pause control.
-    /// Prefers a multi-room group or AirPlay-capable coordinator when multiple exist.
+    /// Primary playback group for the section header Play/Pause control and room grouping anchor.
+    /// Priority: playing multi-room > playing AirPlay coordinator > any playing group >
+    /// any multi-room group > AirPlay coordinator > first group.
     var primaryGroup: SonosGroup? {
-        groups.first(where: { $0.memberNames.count > 1 })
-            ?? groups.first(where: { group in
-                rooms.contains(where: { $0.id == group.coordinatorUUID && $0.airPlayEnabled })
-            })
+        let airPlayCoordinatorIDs = Set(rooms.filter(\.airPlayEnabled).map(\.id))
+        return groups.first(where: { $0.isPlaying && $0.memberNames.count > 1 })
+            ?? groups.first(where: { $0.isPlaying && airPlayCoordinatorIDs.contains($0.coordinatorUUID) })
+            ?? groups.first(where: { $0.isPlaying })
+            ?? groups.first(where: { $0.memberNames.count > 1 })
+            ?? groups.first(where: { airPlayCoordinatorIDs.contains($0.coordinatorUUID) })
             ?? groups.first
     }
 
     var isPlaying: Bool {
         primaryGroup?.isPlaying ?? false
+    }
+
+    /// Whether a room currently belongs to the active primary Sonos group.
+    func isInPrimaryGroup(_ room: SonosRoom) -> Bool {
+        guard let primary = primaryGroup else { return false }
+        return room.groupID == primary.id
+    }
+
+    /// Whether clicking a room can join or leave the primary group.
+    func canToggleGroup(for roomID: String) -> Bool {
+        guard rooms.count > 1,
+              let primary = primaryGroup,
+              let room = rooms.first(where: { $0.id == roomID }) else {
+            return false
+        }
+        // Can always join primary group if currently outside it;
+        // can leave primary group if it currently has more than one room.
+        if room.groupID != primary.id {
+            return true
+        }
+        return primary.memberNames.count > 1
+    }
+
+    /// Descriptive tooltip for the room's group toggle action.
+    func groupActionHelp(for room: SonosRoom) -> String {
+        guard let primary = primaryGroup else { return room.name }
+        if room.groupID != primary.id {
+            return "Group \(room.name) with \(primary.coordinatorName)"
+        }
+        if primary.memberNames.count > 1 {
+            return "Ungroup \(room.name)"
+        }
+        return room.name
     }
 
     private let transport: any SonosTransporting
@@ -43,7 +79,10 @@ final class SonosMonitor {
     private var pendingVolumeTasks: [String: Task<Void, Never>] = [:]
     /// Per-room timestamp of the most recent local UI edit to avoid poll snap-back.
     private var lastLocalEditTime: [String: Date] = [:]
+    /// Timestamp of the most recent local topology edit (join/leave) to avoid poll snap-back.
+    private var lastTopologyEditTime: Date?
     private let localEditGraceWindow: TimeInterval = 0.8
+    private let topologyEditGraceWindow: TimeInterval = 1.5
     private let volumeWriteDebounce: Duration = .milliseconds(60)
     private let pollInterval: Duration = .seconds(2.5)
 
@@ -143,7 +182,7 @@ final class SonosMonitor {
         }
     }
 
-    func refreshNow() async {
+    func refreshNow(forceTopology: Bool = false) async {
         // Prefer known room hosts first (already resolved IPv4), then Bonjour seed hosts.
         var candidateHosts: [String] = []
         for room in rooms where !candidateHosts.contains(room.host) {
@@ -219,6 +258,11 @@ final class SonosMonitor {
         }
 
         let now = Date()
+        let keepOptimisticTopology: Bool = {
+            guard !forceTopology, let lastTopo = lastTopologyEditTime else { return false }
+            return now.timeIntervalSince(lastTopo) < topologyEditGraceWindow
+        }()
+
         var mergedRooms: [SonosRoom] = []
         for var room in topology.rooms {
             let previous = existingByID[room.id]
@@ -234,7 +278,27 @@ final class SonosMonitor {
                 room.volume = roomStates[room.id]?.volume ?? previous?.volume ?? 0
                 room.isMuted = roomStates[room.id]?.muted ?? previous?.isMuted ?? false
             }
+
+            if keepOptimisticTopology, let previous {
+                room = SonosRoom(
+                    id: room.id,
+                    name: room.name,
+                    host: room.host,
+                    port: room.port,
+                    groupID: previous.groupID,
+                    coordinatorUUID: previous.coordinatorUUID,
+                    isCoordinator: previous.isCoordinator,
+                    airPlayEnabled: room.airPlayEnabled,
+                    volume: room.volume,
+                    isMuted: room.isMuted
+                )
+            }
             mergedRooms.append(room)
+        }
+
+        if keepOptimisticTopology {
+            rooms = mergedRooms
+            return
         }
 
         let existingGroupsByID = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
@@ -317,8 +381,106 @@ final class SonosMonitor {
                 }
             } catch {
                 self?.logger.warning("Failed to toggle Sonos play/pause: \(error.localizedDescription)")
-                await self?.refreshNow()
+                await self?.refreshNow(forceTopology: true)
             }
+        }
+    }
+
+    /// Joins `roomID` into `primaryGroup` if it is currently separate, or removes it
+    /// from `primaryGroup` if it is already part of a multi-room group.
+    func toggleGroupMembership(for roomID: String) {
+        guard canToggleGroup(for: roomID),
+              let primary = primaryGroup,
+              let roomIndex = rooms.firstIndex(where: { $0.id == roomID }) else {
+            return
+        }
+
+        let room = rooms[roomIndex]
+        let isJoining = room.groupID != primary.id
+        let transportClient = self.transport
+
+        lastTopologyEditTime = Date()
+        applyOptimisticGroupChange(roomIndex: roomIndex, primary: primary, isJoining: isJoining)
+
+        Task { @MainActor [weak self] in
+            do {
+                if isJoining {
+                    try await transportClient.joinGroup(
+                        host: room.host,
+                        port: room.port,
+                        coordinatorUUID: primary.coordinatorUUID
+                    )
+                } else {
+                    try await transportClient.leaveGroup(
+                        host: room.host,
+                        port: room.port
+                    )
+                }
+                // Give Sonos a moment to propagate ZoneGroupState across the household
+                try? await Task.sleep(for: .milliseconds(450))
+                await self?.refreshNow(forceTopology: true)
+            } catch {
+                self?.logger.warning("Failed to \(isJoining ? "join" : "leave") Sonos group for \(room.name): \(error.localizedDescription)")
+                self?.lastTopologyEditTime = nil
+                await self?.refreshNow(forceTopology: true)
+            }
+        }
+    }
+
+    private func applyOptimisticGroupChange(roomIndex: Int, primary: SonosGroup, isJoining: Bool) {
+        let room = rooms[roomIndex]
+        if isJoining {
+            rooms[roomIndex] = SonosRoom(
+                id: room.id,
+                name: room.name,
+                host: room.host,
+                port: room.port,
+                groupID: primary.id,
+                coordinatorUUID: primary.coordinatorUUID,
+                isCoordinator: false,
+                airPlayEnabled: room.airPlayEnabled,
+                volume: room.volume,
+                isMuted: room.isMuted
+            )
+        } else {
+            let standaloneGroupID = "\(room.id):standalone"
+            rooms[roomIndex] = SonosRoom(
+                id: room.id,
+                name: room.name,
+                host: room.host,
+                port: room.port,
+                groupID: standaloneGroupID,
+                coordinatorUUID: room.id,
+                isCoordinator: true,
+                airPlayEnabled: room.airPlayEnabled,
+                volume: room.volume,
+                isMuted: room.isMuted
+            )
+        }
+
+        // Rebuild groups list from the updated rooms while preserving playing flags
+        let existingPlayingByGroupID = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.isPlaying) })
+        let groupedByID = Dictionary(grouping: rooms, by: \.groupID)
+        var rebuilt: [SonosGroup] = []
+        for (groupID, members) in groupedByID {
+            let sortedMembers = members.sorted {
+                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            let coordinator = sortedMembers.first(where: \.isCoordinator) ?? sortedMembers[0]
+            rebuilt.append(
+                SonosGroup(
+                    id: groupID,
+                    coordinatorUUID: coordinator.id,
+                    coordinatorHost: coordinator.host,
+                    coordinatorPort: coordinator.port,
+                    coordinatorName: coordinator.name,
+                    memberNames: sortedMembers.map(\.name),
+                    isPlaying: existingPlayingByGroupID[groupID] ?? false
+                )
+            )
+        }
+        groups = rebuilt.sorted {
+            $0.coordinatorName.localizedCaseInsensitiveCompare($1.coordinatorName) == .orderedAscending
         }
     }
 

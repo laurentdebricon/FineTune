@@ -11,6 +11,8 @@ protocol SonosTransporting: Sendable {
     func getTransportState(host: String, port: Int) async throws -> SonosTransportState
     func play(host: String, port: Int) async throws
     func pause(host: String, port: Int) async throws
+    func joinGroup(host: String, port: Int, coordinatorUUID: String) async throws
+    func leaveGroup(host: String, port: Int) async throws
 }
 
 nonisolated enum SonosUPnPError: Error, LocalizedError {
@@ -144,6 +146,32 @@ nonisolated final class SonosUPnPClient: SonosTransporting, Sendable {
             path: "/MediaRenderer/AVTransport/Control",
             service: "urn:schemas-upnp-org:service:AVTransport:1",
             action: "Pause",
+            body: "<InstanceID>0</InstanceID>"
+        )
+    }
+
+    func joinGroup(host: String, port: Int = 1400, coordinatorUUID: String) async throws {
+        let escapedUUID = coordinatorUUID
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        _ = try await sendSOAP(
+            host: host,
+            port: port,
+            path: "/MediaRenderer/AVTransport/Control",
+            service: "urn:schemas-upnp-org:service:AVTransport:1",
+            action: "SetAVTransportURI",
+            body: "<InstanceID>0</InstanceID><CurrentURI>x-rincon:\(escapedUUID)</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>"
+        )
+    }
+
+    func leaveGroup(host: String, port: Int = 1400) async throws {
+        _ = try await sendSOAP(
+            host: host,
+            port: port,
+            path: "/MediaRenderer/AVTransport/Control",
+            service: "urn:schemas-upnp-org:service:AVTransport:1",
+            action: "BecomeCoordinatorOfStandaloneGroup",
             body: "<InstanceID>0</InstanceID>"
         )
     }
